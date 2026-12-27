@@ -705,6 +705,16 @@ is built as `dist/addons/<name>/<command>.js`, a command for Node that
     builder on a worker, which an aborted signal ends. A call that waits
     for a worker ends at its abort, and a worker that fails leaves the
     pool at once (`WorkerLost`, which a load is tried again after).
+  - Experimental, beside `LodCut` and `LodSelector` and used by neither:
+    `core/LodBlocks.ts` cuts a whole tree into blocks in advance (`order`, one
+    index list in spans, each replaced by one later block),
+    `core/LodBlockCut.ts` cuts them for a viewpoint as ranges of `order`, and
+    `LodBlockSelector` does so on the calling thread in every frame, for whole
+    trees only (`buildLodBlocks` builds on a worker). A block's box and size
+    cover those of the blocks below it: the error bound rests on that.
+    `examples/lod-blocks/` (`radixLodBlocks`: `ready`, `error`, `stats()`,
+    `check()`) switches between the two on one tree. `camera.ts` and
+    `indexLists.ts` are what both selectors share.
   - `cli/spark-build-lod.ts` is the package's `spark-build-lod` command
     (`package.json`'s `bin`; here `npm run spark-build-lod -- <file> ...`), built
     as `dist/addons/spark-lod/spark-build-lod.js` for Node on the package's entry

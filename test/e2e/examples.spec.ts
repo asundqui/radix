@@ -143,6 +143,13 @@ const radixPages: ExamplePage[] = [
     ...handle("radixLod"),
     check: "window.radixLod.checkPaging()",
   })),
+  // Block cuts and the worker's of one tree in turn, and a turn of the camera
+  {
+    path: "lod-blocks/index.html",
+    query: "asset=sutro&budget=600000",
+    ...handle("radixLodBlocks"),
+    check: "window.radixLodBlocks.check()",
+  },
   // The LoD add-on's scenarios in small pools, with the pagers' and selectors' checks on
   ...[
     "basic",

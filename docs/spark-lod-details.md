@@ -500,6 +500,54 @@ const indices = lists[0].indices; // valid until the next select
 - A `LodCut` keeps its arrays between cuts, so a warm cut grows none of them, and lets go of the trees' words when a cut ends.
 - `LodCut.scaleFor(pixels, fov, height, detail?)` is the scale at which a node is refined until it is about `pixels` across, and `LodCut.foveationFactor(foveation, cos)` the factor at a cosine from the view direction.
 
+## Cuts in blocks (experimental): LodBlocks, LodBlockCut and LodBlockSelector
+
+A second way to cut a whole tree, for a view that may turn at once. The tree is cut into blocks in advance, and a cut takes whole blocks. It reads a box and a size per block where `LodCut` reads the nodes, so it runs on the calling thread in every frame, and the frame that turns the camera draws the cut for the new direction. It is an experiment beside `LodSelector`: its API may change, and nothing else in the add-on uses it.
+
+```ts
+const { splats, lodNodes } = await loadLodSplats(url);
+const blocks = await buildLodBlocks(lodNodes, { transfer: true });
+const selector = new LodBlockSelector({ renderer, budget: 2_000_000 });
+const tree = selector.addTree({ splats, blocks });
+
+let shown;
+renderer.setAnimationLoop(() => {
+  const objects = selector.select(camera, [tree]);
+  if (objects !== shown) {
+    shown = objects;
+    splatRenderer.collection = new SplatCollection(objects);
+  }
+  renderer.render(scene, camera);
+});
+```
+
+- **A block** refines a group of nearby nodes, largest first, until it adds `blockSize` nodes (4096). It is kept when the largest node it leaves is `ratio` times (1.5) smaller than the largest it refined, and otherwise the group is split in two along its longest axis. Block 0 is the root.
+- **A block's nodes are a run of one index list,** `blocks.order`, split into spans: its leaves, then a span for each later block that refines some of its nodes. A span is drawn while its block is in the cut and the block that replaces it is not. A cut is therefore a list of ranges of `order`, and its index list is a copy of them. The splats stay in the order of the file.
+- **A block's error** is its largest size at the nearest point of its box, with the foveation factor of the direction nearest to the view's. It is never below the error of a node the block refines, so a cut that its budget did not stop holds no node above an error of 1, as `LodCut`'s. It holds more nodes than `LodCut`'s, since every node of a block is refined with the nearest and largest of them.
+- **`LodBlockSelector.select(camera, instances, options?)`** returns an object per instance, and the same array as the call before while nothing changed. An object is made anew when its blocks change. Instances have a `matrixWorld`, `detail`, `foveation`, `params`, `projectionData` and `modifiers`, and options are `key`, `budget`, `minPixels`, `foveation` and `height`, each as for `LodSelector`.
+- **With the CPU sort** a cut is on screen once its order is, a few frames later. Cut again only when the latest collection's order is the view's (`view.order?.collection`), as `examples/lod-blocks/` does.
+- **Not here:** streamed trees, an instance's `make`, and blending between the levels. Up to `blockSize` splats change at once, which can show as a pop. A tree that is refined at all draws a whole block, so many small instances cost more than with `LodCut`.
+
+Measured on Dec 26, 2026 on an Apple M3 Max. In Node, with the camera turning 0.05 radians a cut, a budget of 1.5M, `minPixels` 1 and the default foveation, on trees built by `"quick"`:
+
+| Tree | Blocks | Build | `LodCut` | Block cut, and its index list | Nodes over `LodCut`'s at 2 pixels, no budget |
+|---|---:|---:|---:|---:|---:|
+| sutro, 2.8M nodes | 717 | 0.5 s | 59 ms | 0.08 + 0.13 ms | 37 to 50% |
+| bicycle, 7.7M | 1,946 | 1.0 s | 51 ms | 0.13 + 0.16 ms | 51 to 76% |
+| grace interior, 14.7M | 3,630 | 2.1 s | 71 ms | 0.16 + 0.16 ms | 72 to 85% |
+
+In Chrome, turning 180 degrees a second at a budget of 2.5M, the age of the cut on screen (median, longest) was 0 and 0 ms with blocks and 117 and 152 ms with `LodSelector` on the garden on WebGPU, and 33 and 50 ms against 83 and 150 ms on the haunted house on WebGL2. Writing and uploading a list took about 2 ms of the main thread on the garden, and every run kept 60 frames a second.
+
+The PSNR against every leaf at the start view of each scene, at 1280 × 720 on WebGPU, `LodSelector` then blocks:
+
+| Scene | 0.5M | 1M | 2.5M |
+|---|---:|---:|---:|
+| garden | 22.0, 21.4 | 23.4, 22.9 | 28.1, 26.8 |
+| bicycle | 22.7, 21.7 | 24.5, 23.4 | 29.8, 27.9 |
+| sutro | 29.9, 28.0 | 37.5, 35.0 | 48.1, 58.2 (budget not reached) |
+| spaceship | 37.9, 36.1 | 46.3, 45.5 | 66.6, 65.7 |
+| haunted house | 42.1, 41.8 | 52.4, 57.2 | 69.6, 71.9 (budget not reached) |
+
 ## Building trees: LodBuilder and buildLod
 
 ```ts
@@ -762,6 +810,7 @@ The defaults stay. On this connection the window and the place limit make no dif
   - The pool's format follows the file: SH up to the file's degree, and labels with the file's palette where its SH is clustered. The panel's Pool folder sets the memory, the layout, the highest SH degree kept and whether clustered SH stays as labels; a change makes a new pool, which the chunk cache fills without a download.
   - The bar and the panel set the budget, min pixels and the foveation, freeze the cuts and make one cut at a time, and tint the splats by pool page or by size. The monitors show the latest cut and what ended it, the pool's pages, the loads, and the bytes fetched.
   - "Copy view" in the Transform folder gives the camera's pose as a `view` entry for the asset list in `catalog.ts`.
+- `examples/lod-blocks/` (`/build/examples/lod-blocks/index.html?asset=sutro | garden | bicycle | ...`) compares [cuts in blocks](#cuts-in-blocks-experimental-lodblocks-lodblockcut-and-lodblockselector) with `LodSelector`'s on one tree under one budget. B switches between them, R turns the camera around at once and V keeps it turning, and the panel shows the latest cut's time and the age of the cut on screen. A tint colors the splats by block.
 - `examples/lod-scenarios/` (`/build/examples/lod-scenarios/index.html?scenario=basic | views | pools | independent | instances | subset | source`): each scenario combines pagers, selectors, cameras and instances in another way, and the page explains what it is made of and what it is doing.
   - Two cameras are drawn, A in a small view over B's, or the two side by side. Each view steers its own camera, in fly mode, and B circles the scene until it is steered. Each camera is drawn in the other's view as its frustum with the two cones of its foveation, so B shows where A's cut puts its detail.
   - A cut is made for the height of the view it is drawn in (the `height` option), so the small view's camera gets a coarser cut of the same scene. The page starts at `minPixels` 3, where the small view's cut ends before its budget does, and shows for each cut which of the two ended it.
@@ -777,7 +826,23 @@ The defaults stay. On this connection the window and the place limit make no dif
 | `LoadLodSplatsOptions` | type | the options of `loadLodSplats` |
 | `buildLod` | function | builds a tree over a table's splats on a worker |
 | `BuildLodOptions` | type | the options of `buildLod`: those of `LodBuilder.build`, and `transfer`, `worker`, `signal` |
+| `buildLodBlocks` | function | cuts a tree into blocks on a worker ([Cuts in blocks](#cuts-in-blocks-experimental-lodblocks-lodblockcut-and-lodblockselector)), experimental as are the exports below that name blocks |
+| `BuildLodBlocksOptions` | type | the options of `buildLodBlocks`: those of `LodBlocks.build`, and `transfer`, `worker`, `signal` |
 | `loadLodSplats` | function | loads a file with a LoD tree as its splats and nodes ([Files](#files)) |
+| `LodBlocks` | class | cuts a tree into blocks on the calling thread: `LodBlocks.build(lodNodes, options)` |
+| `LodBlocksData` | type | a tree's blocks, in flat arrays |
+| `LodBlocksOptions` | type | the options of `LodBlocks.build`: `blockSize`, `ratio` |
+| `LodBlockCut` | class | cuts through trees in blocks: `select(trees, { budget, foveation })`, and `LodBlockCut.write(list, into)` for an index list |
+| `LodBlockCutList` | type | one instance's part of a block cut: `ranges`, `rangeCount`, `count`, `changed` |
+| `LodBlockCutOptions` | type | the options of `LodBlockCut.select`: `budget`, `foveation` |
+| `LodBlockCutResult` | type | what `LodBlockCut.select` returns: `lists`, `selected`, `blocks`, `bound` |
+| `LodBlockCutTree` | type | one instance of a tree in blocks as a cut sees it |
+| `LodBlockInstance` | type | a tree in blocks with a place in the world |
+| `LodBlockSelector` | class | cuts trees in blocks on the calling thread, in every frame |
+| `LodBlockSelectOptions` | type | the options of one `select` call: `key`, `budget`, `minPixels`, `foveation`, `height` |
+| `LodBlockSelectorOptions` | type | the options of a `LodBlockSelector` |
+| `LodBlockSelectorStats` | type | counts of a `LodBlockSelector`, and the times of its latest `select` |
+| `LodBlockTree` | class | a tree in a `LodBlockSelector`, returned by `addTree`: `blocks`, `splats`, `remove()` |
 | `LodBuilder` | class | builds a tree over splats on the calling thread: `LodBuilder.build(data, options)` |
 | `LodBuildMethod` | type | how a build merges splats: `"quick"` or `"quality"` |
 | `LodBuildOptions` | type | the options of `LodBuilder.build`: `method`, `base`, `layout`, `encoding`, `pbr`, `onProgress` |

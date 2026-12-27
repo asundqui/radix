@@ -16,6 +16,7 @@ import {
 import * as THREE from "three/webgpu";
 import type { WebGPURenderer } from "three/webgpu";
 import { guard } from "./callbacks.js";
+import { CAMERA, headsetOf, readCamera } from "./camera.js";
 import { LodCut, type LodFoveation } from "./core/LodCut.js";
 import type {
   LodCutReply,
@@ -27,6 +28,7 @@ import type { LodClaim } from "./core/LodPageTable.js";
 import { LodQueue, type LodQueueEffect } from "./core/LodQueue.js";
 import { deviceSplats } from "./device.js";
 import { nextObjectId, nextTreeId } from "./ids.js";
+import { IndexLists } from "./indexLists.js";
 import type { LodPager, LodPagerClient } from "./LodPager.js";
 import type { LodSource } from "./LodSource.js";
 import { modifiedGenerator } from "./modified.js";
@@ -40,8 +42,6 @@ const DEFAULT_KEY = Symbol("default");
 const IDENTITY = new THREE.Matrix4();
 // A snapshot's numbers per instance: the matrix, the detail and the foveation
 const INSTANCE = 20;
-// Index lists kept for the next cuts
-const FREE_LISTS = 512;
 // The keys past which a selector warns that it keeps each one's state
 const MAX_KEYS = 32;
 // Spark's: a cut is asked for again past a millimeter, or a turn of 0.51 degrees
@@ -261,8 +261,8 @@ class Snapshot {
   // What draws each instance, its modifiers included, or undefined for a make
   generators: (SplatGenerator<StoredSplats> | undefined)[] = [];
   values = new Float64Array(INSTANCE * 4);
-  // Position, direction, the lens's x and y scales, orthographic, viewport height
-  camera = new Float64Array(10);
+  // What readCamera gives
+  camera = new Float64Array(CAMERA);
   // Budget, minPixels, weight, coneFov0, coneFov, coneFoveate
   options = new Float64Array(6);
 }
@@ -323,67 +323,6 @@ interface Request {
   called: number;
   resolve: (objects: unknown) => void;
   reject: (error: Error) => void;
-}
-
-// Index lists as GpuArrays, kept between cuts so a cut allocates few textures
-class IndexLists {
-  private readonly renderer: WebGPURenderer;
-  private free: GpuArrays[] = [];
-  private closed = false;
-
-  constructor(renderer: WebGPURenderer) {
-    this.renderer = renderer;
-  }
-
-  // indices holds whole texture rows, so it is uploaded as it is
-  upload(indices: Uint32Array<ArrayBuffer>, count: number): GpuArrays {
-    const { free } = this;
-    // The smallest that fits, else the largest, which grows
-    let best = -1;
-    for (let i = 0; i < free.length; i += 1) {
-      const [a, b] = [free[i].capacity, best < 0 ? 0 : free[best].capacity];
-      if (best < 0 || (b >= count ? a >= count && a < b : a > b)) {
-        best = i;
-      }
-    }
-    const arrays =
-      best < 0
-        ? new GpuArrays({
-            renderer: this.renderer,
-            bundles: { indices: ArrayData.INDICES },
-            capacity: count,
-          })
-        : free.splice(best, 1)[0];
-    arrays.upload(
-      new ArrayData({ count }).addBundle("indices", ArrayData.INDICES, {
-        data: { index: indices },
-      }),
-    );
-    return arrays;
-  }
-
-  // The textures move to a holder of their own, which leaves the released
-  // object's list empty: drawn again, the object fails at its bind, where it
-  // would draw another cut's indices
-  give(arrays: GpuArrays) {
-    if (this.closed || this.free.length >= FREE_LISTS) {
-      arrays.dispose();
-      return;
-    }
-    const kept: GpuArrays = new GpuArrays({
-      renderer: this.renderer,
-      bundles: { indices: ArrayData.INDICES },
-      capacity: 0,
-    });
-    kept.swap(arrays);
-    this.free.push(kept);
-  }
-
-  dispose() {
-    this.closed = true;
-    this.free.forEach((arrays) => arrays.dispose());
-    this.free = [];
-  }
 }
 
 const drawnBy = new WeakMap<SplatCollection, Set<AnySplatObject>>();
@@ -448,13 +387,9 @@ const nothing = (names: string[] | undefined, count: number): unknown =>
 const nothingOf = ({ names, given }: Request) => nothing(names, given.length);
 
 const scratch = {
-  position: new THREE.Vector3(),
-  direction: new THREE.Vector3(),
-  size: new THREE.Vector2(),
   matrix: new THREE.Matrix4(),
   inverse: new THREE.Matrix4(),
   point: new THREE.Vector3(),
-  head: new THREE.Matrix4(),
 };
 
 /**
@@ -1312,22 +1247,6 @@ export class LodSelector {
     return state;
   }
 
-  // three's XR camera, for a camera that stands for it. While three presents
-  // an XR session it draws from cameras of its own, which it places under the
-  // app camera's parent as it renders, and it gives the app's camera the
-  // first eye's lens. A camera with another lens is a view of the app's own,
-  // read as outside a session.
-  private headsetOf(camera: THREE.Camera) {
-    const xrCamera = this.renderer.xr.isPresenting
-      ? this.renderer.xr.getCamera()
-      : undefined;
-    return xrCamera &&
-      (camera === xrCamera ||
-        camera.projectionMatrix.equals(xrCamera.projectionMatrix))
-      ? xrCamera
-      : undefined;
-  }
-
   // Reads a request into a snapshot, and returns its instances in order
   private read(
     camera: THREE.Camera,
@@ -1348,35 +1267,7 @@ export class LodSelector {
         )
       : (instances as readonly LodInstanceLike[]);
 
-    // The cut of a session is made from the head the splats are sorted from,
-    // the middle of the eyes, with the first eye's lens
-    const headset = this.headsetOf(camera);
-    let head = camera.matrixWorld;
-    let eye = camera;
-    let height = 0;
-    if (headset) {
-      eye = headset.cameras[0] ?? headset;
-      head = SplatRenderer.headOf(this.renderer, headset, scratch.head);
-      height = (eye as { viewport?: THREE.Vector4 }).viewport?.w ?? 0;
-    } else {
-      camera.updateWorldMatrix(true, false);
-      const array = camera as THREE.ArrayCamera;
-      if (array.isArrayCamera && array.cameras.length > 0) {
-        eye = array.cameras[0];
-      }
-    }
-    const lens = eye.projectionMatrix.elements;
-    const c = into.camera;
-    scratch.position.setFromMatrixPosition(head).toArray(c, 0);
-    scratch.direction.set(0, 0, -1).transformDirection(head).toArray(c, 3);
-    c[6] = lens[0];
-    c[7] = lens[5];
-    c[8] = lens[15] === 1 ? 1 : 0;
-    c[9] =
-      options.height ??
-      (height > 0
-        ? height
-        : this.renderer.getDrawingBufferSize(scratch.size).y);
+    readCamera(this.renderer, camera, options.height, into.camera);
 
     // Field by field, so that a field left undefined takes the next one down
     const [call, own, base] = [
@@ -1819,7 +1710,9 @@ export class LodSelector {
     return shownBy instanceof SplatView
       ? shownBy
       : (shownBy.view ??
-          shownBy.views.get(shownBy.viewKey(this.headsetOf(camera) ?? camera)));
+          shownBy.views.get(
+            shownBy.viewKey(headsetOf(this.renderer, camera) ?? camera),
+          ));
   }
 
   // Whether every live object of a key is in the collection of the view that

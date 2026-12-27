@@ -2,6 +2,18 @@
 export * from "./core/index.js";
 export type { LodPageState } from "./core/LodPageTable.js";
 export { buildLod, type BuildLodOptions } from "./buildLod.js";
+export {
+  buildLodBlocks,
+  type BuildLodBlocksOptions,
+} from "./buildLodBlocks.js";
+export {
+  LodBlockSelector,
+  LodBlockTree,
+  type LodBlockInstance,
+  type LodBlockSelectOptions,
+  type LodBlockSelectorOptions,
+  type LodBlockSelectorStats,
+} from "./LodBlockSelector.js";
 export { loadLodSplats, type LoadLodSplatsOptions } from "./loadLodSplats.js";
 export { LodChunkCache } from "./LodChunkCache.js";
 export { LodMemorySource } from "./LodMemorySource.js";

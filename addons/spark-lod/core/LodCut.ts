@@ -130,11 +130,11 @@ const NO_CHUNKS: readonly undefined[] = [];
 const scratchBits = new Uint32Array(1);
 const scratchFloat = new Float32Array(scratchBits.buffer);
 
-const coneDot = (fov: number) =>
+export const coneDot = (fov: number) =>
   Math.cos((0.5 * Math.min(Math.max(fov, 0), 360) * Math.PI) / 180);
 
 // The factor at a cosine from the view direction: 1 within dot0, down to cone at dot1 and past it
-function foveate(cos: number, dot0: number, dot1: number, cone: number) {
+export function foveate(cos: number, dot0: number, dot1: number, cone: number) {
   if (cos >= dot0) {
     return 1;
   }

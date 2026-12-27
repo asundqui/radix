@@ -10,10 +10,12 @@ import {
   type SplatTarget,
   type TransferableArrayData,
 } from "@sparkjsdev/radix/core";
+import { LodBlocks, type LodBlocksOptions } from "./core/LodBlocks.js";
 import { LodBuilder, type LodBuildOptions } from "./core/LodBuilder.js";
 import { LodFiles, type LodTreeNeed } from "./core/LodFiles.js";
 import { LodForest, type LodCutRequest } from "./core/LodForest.js";
 import type { LodFormat } from "./core/LodFormat.js";
+import type { LodNodesData } from "./core/LodNodes.js";
 import { RadChunkDecoder, type RadChunkHeader } from "./core/radChunk.js";
 
 export interface LodWorkerContext {
@@ -149,6 +151,17 @@ export const handlers = {
       splats: splats.toTransferable(),
       lodNodes: lodNodes.toTransferable(),
     };
+  },
+
+  // A tree's blocks
+  buildBlocks({
+    nodes,
+    ...options
+  }: { nodes: TransferableArrayData } & LodBlocksOptions) {
+    return LodBlocks.build(
+      ArrayData.fromTransferable(nodes) as LodNodesData,
+      options,
+    );
   },
 
   // A selector's messages, each answered in the order sent, which is what a

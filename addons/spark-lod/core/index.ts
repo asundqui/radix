@@ -1,5 +1,17 @@
 // @sparkjsdev/radix/addons/spark-lod/core: the add-on's parts that need neither three nor the DOM
 export {
+  LodBlockCut,
+  type LodBlockCutList,
+  type LodBlockCutOptions,
+  type LodBlockCutResult,
+  type LodBlockCutTree,
+} from "./LodBlockCut.js";
+export {
+  LodBlocks,
+  type LodBlocksData,
+  type LodBlocksOptions,
+} from "./LodBlocks.js";
+export {
   LodBuilder,
   type LodBuildMethod,
   type LodBuildOptions,
